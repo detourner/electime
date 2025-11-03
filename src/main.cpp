@@ -1,7 +1,7 @@
 #include "WifiManager.h"
 #include "HardwareSerial.h"
 #include <Arduino.h>
-#include <WebSocketsClient.h>
+#include <PubSubClient.h> // MQTT library
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
 #include "HCMS39xx.h"
@@ -13,16 +13,18 @@
 const char* apSSID = "ElecTime";
 const char* apPassword = "12345678";
 
-// WebSocket server configuration
-const char* serverName = "electime";  // Replace with your WebSocket server name
-const int websocketPort = 8765;       // WebSocket server port
+// MQTT broker configuration
+const char* mqttBroker = "electime";  // Replace with your Raspberry Pi hostname or IP
+const int mqttPort = 1883;            // MQTT broker port
+const char* mqttTopic = "grid/frequency"; // MQTT topic to subscribe to
 
 const float minFrequency = 49.80f; // Minimum valid frequency
 const float maxFrequency = 50.20f; // Maximum valid frequency
 
 // --------------------- GLOBAL VARIABLES ---------------------
 
-WebSocketsClient webSocket;
+WiFiClient espClient;
+PubSubClient mqttClient(espClient);
 
 // See https://github.com/Andy4495/HCMS39xx/blob/main/README.md#hardware-connections for wiring info
 // HCMS39xx(uint8_t num_chars, uint8_t data_pin, uint8_t rs_pin, uint8_t clk_pin, 
@@ -73,97 +75,74 @@ unsigned long updateDisplayWithCurrentTime(bool needFreqUpdate, float frequency)
   return millis(); // Return the elapsed time since the last update
 }
 
-// Fetches data from the web service and updates the frequency gauge display
-// If the timestamp has changed, updates the display with the new frequency
-void fetchWebServiceData(uint8_t * payload, size_t length)
+// Callback function to handle incoming MQTT messages
+void mqttCallback(char* topic, byte* payload, unsigned int length) 
 {
+  Serial.print("Message received on topic: ");
+  Serial.println(topic);
+
   String message = String((char*)payload, length);
-  if (message.length() > 0) 
+  Serial.print("Message content: ");
+  Serial.println(message);
+
+  // Parse the received JSON
+  JsonDocument doc;
+  DeserializationError error = deserializeJson(doc, message);
+
+  if (!error) 
   {
-    Serial.print("Message received via WebSocket: ");
-    Serial.println(message);
+    uint64_t newTimestamp = doc["time_stamp"];
+    float frequency = doc["frequency"];
 
-    // Parse the received JSON
-    JsonDocument doc;
-    DeserializationError error = deserializeJson(doc, message);
-
-    if (!error) 
+    // Integrity check for frequency
+    if (frequency < minFrequency || frequency > maxFrequency) 
     {
-      uint64_t newTimestamp = doc["time_stamp"];
-      float frequency = doc["frequency"];
+      Serial.print("Error: frequency out of range (");
+      Serial.print(frequency);
+      Serial.println(" Hz)");
+      return; // Ignore the received value
+    }
 
-      // Integrity check for frequency
-      if (frequency < minFrequency || frequency > maxFrequency) 
-      {
-        Serial.print("Error: frequency out of range (");
-        Serial.print(frequency);
-        Serial.println(" Hz)");
-        return; // Ignore the received value
-      }
+    // Update only if the timestamp has changed
+    static uint64_t lastTimestamp = 0;
+    if (newTimestamp != lastTimestamp) 
+    {
+      lastTimestamp = newTimestamp;
 
-      // Update only if the timestamp has changed
-      static uint64_t lastTimestamp = 0;
-      if (newTimestamp != lastTimestamp) 
-      {
-        lastTimestamp = newTimestamp;
-
-        Serial.print("New Timestamp: ");
-        Serial.println(lastTimestamp);
-        Serial.print("New Frequency: ");
-        Serial.println(frequency);
-        gaugeFreqMeter.setPosition(frequency); // Update the frequency gauge with the new value
-
-        updateDisplayWithCurrentTime(true, frequency); // Update the display with the new frequency
-      } 
-      else 
-      {
-        Serial.println("Timestamp unchanged, no update needed.");
-      }
+      Serial.print("New Timestamp: ");
+      Serial.println(lastTimestamp);
+      Serial.print("New Frequency: ");
+      Serial.println(frequency);
+      gaugeFreqMeter.setPosition(frequency); // Update the frequency gauge with the new value
+      updateDisplayWithCurrentTime(true, frequency); // Update the display with the new frequency
     } 
     else 
     {
-      Serial.println("Error parsing JSON from WebSocket message");
+      Serial.println("Error parsing JSON from MQTT message");
     }
-  }    
+  }
 }
 
-void webSocketEvent(WStype_t type, uint8_t * payload, size_t length)
+// Reconnect to the MQTT broker if disconnected
+void reconnectMQTT() 
 {
-  switch(type)
+  while (!mqttClient.connected()) 
   {
-    case WStype_DISCONNECTED:
-      Serial.printf("[WSc] Disconnected!\n");
-      break;
-    case WStype_CONNECTED:
-      Serial.printf("[WSc] Connected to url: %s\n", payload);
-
-      // Send message to server when connected
-      webSocket.sendTXT("Connected");
-      break;
-    case WStype_TEXT:
-      fetchWebServiceData(payload, length); // Fetch data from the web service and update the frequency display
-        
-      break;
-    case WStype_BIN:
-      Serial.printf("[WSc] Received binary length: %u\n", length);
-      break;
-  
-    case WStype_ERROR:	
-      Serial.println("[WSc] WebSocket error detected!");
-      break;	
-    
-    case WStype_PING:
-      Serial.println("[WSc] Ping received from server");
-      break;
-    case WStype_PONG:
-      Serial.println("[WSc] Pong received from server");
-      break;
-
-    case WStype_FRAGMENT_TEXT_START:
-    case WStype_FRAGMENT_BIN_START:
-    case WStype_FRAGMENT:
-    case WStype_FRAGMENT_FIN:
-        break;
+    Serial.print("Attempting MQTT connection...");
+    if (mqttClient.connect("ESP32Client")) 
+    {
+      Serial.println("connected");
+      mqttClient.subscribe(mqttTopic); // Subscribe to the topic
+      Serial.print("Subscribed to topic: ");
+      Serial.println(mqttTopic);
+    } 
+    else 
+    {
+      Serial.print("failed, rc=");
+      Serial.print(mqttClient.state());
+      Serial.println(" try again in 5 seconds");
+      delay(5000);
+    }
   }
 }
 
@@ -171,7 +150,6 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length)
 
 void setup() 
 {
-  
   Serial.begin(115200);
   Serial.println("Start");
 
@@ -193,7 +171,7 @@ void setup()
   display.clear();
   display.displayUnblank();
 
-  display.print("- MDNS -"); 
+display.print("- MDNS -"); 
   while(mdns_init()!= ESP_OK){
     delay(1000);
     Serial.println("Starting MDNS...");
@@ -207,17 +185,12 @@ void setup()
   {
     Serial.println("Resolving host...");
     delay(250);
-    serverIp = MDNS.queryHost(serverName);
+    //serverIp = MDNS.queryHost(serverName);
   }
 
-
-  display.print("-CALIB -"); // Display "START" at startup
-  gaugeFreqMeter.reset(); // Reset the frequency gauge
-
-  webSocket.begin(serverIp, websocketPort, "/"); // Start the WebSocket client
-  webSocket.onEvent(webSocketEvent);
-  webSocket.setReconnectInterval(5000); // Reconnect every 5 seconds if disconnected
-
+  display.print("- MQTT -"); 
+  mqttClient.setServer(mqttBroker, mqttPort); // Set the MQTT broker and port
+  mqttClient.setCallback(mqttCallback);      // Set the callback function for incoming messages
 }
 
 void loop() 
@@ -226,28 +199,30 @@ void loop()
   static unsigned long lastDisplayUpdate = 0;
   static String serialBuffer = "";
 
-  // Lecture des caractères reçus sur la liaison série
-  while (Serial.available()) {
+  //read serial commands
+  while (Serial.available()) 
+  {
     char c = Serial.read();
-    if (c == '\n' || c == '\r') {
-      // Fin de ligne reçue, on traite la commande
+    if (c == '\n' || c == '\r') 
+    {
+      // end of ligne, process the command
       serialBuffer.trim();
-      if (serialBuffer.startsWith("f=")) {
+      if (serialBuffer.startsWith("f=")) 
+      {
         float freq = serialBuffer.substring(2).toFloat();
         Serial.print("Commande série reçue, fréquence = ");
         Serial.println(freq);
-        webSocket.disconnect(); // Arrêter le service WebSocket
-        gaugeFreqMeter.setPosition(freq); // Envoyer la valeur à l'aiguille
+        gaugeFreqMeter.setPosition(freq); // Sent to frequency position to needle
       }
 
-      else if (serialBuffer.startsWith("p=")) {
+      else if (serialBuffer.startsWith("p=")) 
+      {
         int pos = serialBuffer.substring(2).toInt();
         Serial.print("Commande série reçue, pos = ");
         Serial.println(pos);
-        webSocket.disconnect(); // Arrêter le service WebSocket
-        gaugeFreqMeter.setStep(pos); // Envoyer la valeur à l'aiguille
+         gaugeFreqMeter.setStep(pos); // Sent to step position to needle
       }  
-      serialBuffer = ""; // Réinitialiser le buffer
+      serialBuffer = ""; // Clean buffer
     } else {
       serialBuffer += c;
     }
@@ -262,13 +237,19 @@ void loop()
     {
       Serial.println("WiFi not connected, attempting reconnection...");
     }
+  }  
+  // Ensure MQTT client is connected
+  if (!mqttClient.connected()) 
+  {
+    reconnectMQTT();
   }
+  mqttClient.loop(); // Handle MQTT events
 
   // Update the display every second
   if (millis() - lastDisplayUpdate > 1000) 
   {
     lastDisplayUpdate = updateDisplayWithCurrentTime(false, 0.0f); // Update the display with the current time
   }
-  webSocket.loop(); // Handle WebSocket events
+
   delay(100);
 }
