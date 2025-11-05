@@ -2,7 +2,6 @@
 #include "HardwareSerial.h"
 #include <Arduino.h>
 #include <PubSubClient.h> // MQTT library
-#include <ESPmDNS.h>
 #include <ArduinoJson.h>
 #include "HCMS39xx.h"
 #include "gauge_freq_meter.h"
@@ -123,29 +122,6 @@ void mqttCallback(char* topic, byte* payload, unsigned int length)
   }
 }
 
-// Reconnect to the MQTT broker if disconnected
-void reconnectMQTT() 
-{
-  while (!mqttClient.connected()) 
-  {
-    Serial.print("Attempting MQTT connection...");
-    if (mqttClient.connect("ESP32Client")) 
-    {
-      Serial.println("connected");
-      mqttClient.subscribe(mqttTopic); // Subscribe to the topic
-      Serial.print("Subscribed to topic: ");
-      Serial.println(mqttTopic);
-    } 
-    else 
-    {
-      Serial.print("failed, rc=");
-      Serial.print(mqttClient.state());
-      Serial.println(" try again in 5 seconds");
-      delay(5000);
-    }
-  }
-}
-
 // --------------------- MAIN FUNCTIONS ---------------------
 
 void setup() 
@@ -171,22 +147,8 @@ void setup()
   display.clear();
   display.displayUnblank();
 
-display.print("- MDNS -"); 
-  while(mdns_init()!= ESP_OK){
-    delay(1000);
-    Serial.println("Starting MDNS...");
-  }
- 
-  Serial.println("MDNS started");
- 
-  IPAddress serverIp;
-  display.print("- HOST -"); 
-  while (serverIp.toString() == "0.0.0.0") 
-  {
-    Serial.println("Resolving host...");
-    delay(250);
-    //serverIp = MDNS.queryHost(serverName);
-  }
+  display.print("-CALIB -"); // Display "START" at startup
+  gaugeFreqMeter.reset(); // Reset the frequency gauge
 
   display.print("- MQTT -"); 
   mqttClient.setServer(mqttBroker, mqttPort); // Set the MQTT broker and port
@@ -197,6 +159,7 @@ void loop()
 {
   static unsigned long lastFetch = 0;
   static unsigned long lastDisplayUpdate = 0;
+  static unsigned long lastMQTTReconnectAttempt = 0;
   static String serialBuffer = "";
 
   //read serial commands
@@ -212,7 +175,9 @@ void loop()
         float freq = serialBuffer.substring(2).toFloat();
         Serial.print("Commande série reçue, fréquence = ");
         Serial.println(freq);
+        mqttClient.disconnect(); // Disconnect MQTT 
         gaugeFreqMeter.setPosition(freq); // Sent to frequency position to needle
+
       }
 
       else if (serialBuffer.startsWith("p=")) 
@@ -220,10 +185,13 @@ void loop()
         int pos = serialBuffer.substring(2).toInt();
         Serial.print("Commande série reçue, pos = ");
         Serial.println(pos);
-         gaugeFreqMeter.setStep(pos); // Sent to step position to needle
-      }  
+        mqttClient.disconnect(); // Disconnect MQTT 
+        gaugeFreqMeter.setStep(pos); // Sent to step position to needle
+      } 
       serialBuffer = ""; // Clean buffer
-    } else {
+    } 
+    else 
+    {
       serialBuffer += c;
     }
   }
@@ -239,9 +207,23 @@ void loop()
     }
   }  
   // Ensure MQTT client is connected
-  if (!mqttClient.connected()) 
+  if (!mqttClient.connected() && millis() - lastMQTTReconnectAttempt > 5000)
   {
-    reconnectMQTT();
+    Serial.print("Attempting MQTT connection...");
+    if (mqttClient.connect("ESP32Client")) 
+    {
+      Serial.println("connected");
+      mqttClient.subscribe(mqttTopic); // Subscribe to the topic
+      Serial.print("Subscribed to topic: ");
+      Serial.println(mqttTopic);
+    } 
+    else 
+    {
+      Serial.print("failed, rc=");
+      Serial.print(mqttClient.state());
+      Serial.println(" try again in 5 seconds");
+      lastMQTTReconnectAttempt = millis();
+    }
   }
   mqttClient.loop(); // Handle MQTT events
 
