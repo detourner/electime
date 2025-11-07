@@ -4,7 +4,7 @@ Electime is a firmware project for the Seeed Studio XIAO ESP32-C3 that measures 
 
 The device:
 
-- Get the mains frequency from webserver [GridFreqMonitor](https://github.com/detourner/GridFreqMonitor).
+- Gets the mains frequency via MQTT from [GridFreqMonitor](https://github.com/detourner/GridFreqMonitor).
 - Displays it on an analog needle gauge driven by a stepper motor.
 - Shows the current time (HH:MM:SS) on an HP HCMS-3977 alphanumeric display.
 
@@ -12,13 +12,13 @@ The device:
 - Stepper motor control for analog gauge display via X12.017.
 - Accurate timekeeping with synchronized updates.
 - Clear alphanumeric display for the clock.
-- Compact ESP32-C3 platform with Wi-Fi capabilities for potential network sync (NTP).
+- Compact ESP32-C3 platform with Wi-Fi capabilities for network synchronization (NTP and MQTT).
 
 ## Hardware
 - Seeed Studio XIAO ESP32-C3
 - Analog needle gauge stepper motor X270168 
 - HP HCMS-3977 4-character alphanumeric display
-- Power supply by USBC & basic wiring
+- Power supply by USB-C & basic wiring
 
 ## Getting Started
 ### Prerequisites
